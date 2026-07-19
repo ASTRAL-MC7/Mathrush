@@ -23,6 +23,12 @@ const envSchema = z.object({
   // Comma-separated list of allowed origins, e.g.
   // "https://mathrush.vercel.app,https://web.telegram.org"
   CORS_ORIGIN: z.string().min(1, 'CORS_ORIGIN is required'),
+
+  JWT_SECRET: z
+    .string()
+    .min(32, 'JWT_SECRET must be at least 32 characters long'),
+
+  JWT_EXPIRES_IN: z.string().default('1h'),
 });
 
 type Env = z.infer<typeof envSchema>;

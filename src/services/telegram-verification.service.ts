@@ -1,25 +1,9 @@
-import type { NextFunction, Request, Response } from 'express';
-import { createHmac } from 'node:crypto';
-import { env } from '@/config/env';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ApiError } from '@/utils/api-error';
-import { asyncHandler } from '@/utils/async-handler';
-import type { TelegramUser } from '@/types/express';
+import type { TelegramUser } from '@/types/telegram.types';
 
-/**
- * TELEGRAM AUTH — SCAFFOLD ONLY.
- *
- * This module implements the initData signature verification algorithm
- * as pure, self-contained crypto logic (per Telegram's documented
- * verification scheme), but it is NOT wired into any route in this
- * phase — there are no protected endpoints yet. It exists so the auth
- * module (planned next) has a correct, tested foundation to attach a
- * user-lookup/session step to, rather than starting from nothing.
- *
- * Do not mount `requireTelegramAuth` on any router until the user
- * upsert/session-issuance logic is implemented alongside it.
- */
-
-const INIT_DATA_MAX_AGE_SECONDS = 24 * 60 * 60; // 24 hours
+const INIT_DATA_MAX_AGE_SECONDS = 15 * 60; // 15 minutes
+const FUTURE_CLOCK_SKEW_TOLERANCE_SECONDS = 60;
 
 interface ParsedTelegramUser {
   id: number;
@@ -29,17 +13,26 @@ interface ParsedTelegramUser {
 }
 
 function isParsedTelegramUser(value: unknown): value is ParsedTelegramUser {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
   const candidate = value as Record<string, unknown>;
   return typeof candidate['id'] === 'number' && typeof candidate['first_name'] === 'string';
 }
 
 /**
  * Verifies a Telegram Web App `initData` string against the bot token,
- * per Telegram's official HMAC-SHA256 verification algorithm.
- * Returns the parsed, trusted user payload, or throws ApiError.
+ * per Telegram's official HMAC-SHA256 verification algorithm:
+ * https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
+ *
+ * Returns the parsed, trusted user payload on success. Throws ApiError
+ * (401) on any structural, cryptographic, or freshness failure.
  */
-function verifyTelegramInitData(initData: string, botToken: string): TelegramUser {
+export function verifyTelegramInitData(initData: string, botToken: string): TelegramUser {
+  if (!initData || initData.trim().length === 0) {
+    throw ApiError.unauthorized('initData is required');
+  }
+
   const params = new URLSearchParams(initData);
 
   const hash = params.get('hash');
@@ -55,7 +48,16 @@ function verifyTelegramInitData(initData: string, botToken: string): TelegramUse
 
   const authDateSeconds = Number(authDateRaw);
   const nowSeconds = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(authDateSeconds) || nowSeconds - authDateSeconds > INIT_DATA_MAX_AGE_SECONDS) {
+
+  if (!Number.isFinite(authDateSeconds)) {
+    throw ApiError.unauthorized('Invalid initData auth_date');
+  }
+
+  if (authDateSeconds > nowSeconds + FUTURE_CLOCK_SKEW_TOLERANCE_SECONDS) {
+    throw ApiError.unauthorized('initData auth_date is in the future');
+  }
+
+  if (nowSeconds - authDateSeconds > INIT_DATA_MAX_AGE_SECONDS) {
     throw ApiError.unauthorized('initData has expired');
   }
 
@@ -67,7 +69,18 @@ function verifyTelegramInitData(initData: string, botToken: string): TelegramUse
   const secretKey = createHmac('sha256', 'WebAppData').update(botToken).digest();
   const computedHash = createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
 
-  if (computedHash !== hash) {
+  const computedHashBuffer = Buffer.from(computedHash, 'hex');
+  const providedHashBuffer = Buffer.from(hash, 'hex');
+
+  // Length must match before calling timingSafeEqual — it throws on
+  // mismatched buffer lengths rather than returning false, and the
+  // length check itself does not leak timing information useful to an
+  // attacker (hash length is fixed by the algorithm, not by the secret).
+  const isValidHash =
+    computedHashBuffer.length === providedHashBuffer.length &&
+    timingSafeEqual(computedHashBuffer, providedHashBuffer);
+
+  if (!isValidHash) {
     throw ApiError.unauthorized('Invalid initData signature');
   }
 
@@ -94,23 +107,3 @@ function verifyTelegramInitData(initData: string, botToken: string): TelegramUse
     ...(parsedUser.photo_url !== undefined && { photoUrl: parsedUser.photo_url }),
   };
 }
-
-/**
- * Express middleware. Reads `Authorization: tma <initData>`, verifies it,
- * and attaches the trusted user to `req.telegramUser`.
- *
- * NOT MOUNTED ANYWHERE YET — see module docblock above.
- */
-export const requireTelegramAuth = asyncHandler(
-  async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader?.startsWith('tma ')) {
-      throw ApiError.unauthorized('Missing or malformed Authorization header');
-    }
-
-    const initData = authHeader.slice('tma '.length);
-    req.telegramUser = verifyTelegramInitData(initData, env.BOT_TOKEN);
-    next();
-  },
-);
