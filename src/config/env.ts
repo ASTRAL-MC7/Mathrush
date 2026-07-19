@@ -7,8 +7,7 @@ dotenv.config();
  * Every environment variable the backend depends on is validated here,
  * once, at process startup. If a required variable is missing or
  * malformed, the process fails immediately with a readable error instead
- * of surfacing a cryptic runtime failure later (e.g. a hundred requests
- * in, when the first code path that touches BOT_TOKEN finally runs).
+ * of surfacing a cryptic runtime failure later.
  */
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -29,6 +28,10 @@ const envSchema = z.object({
     .min(32, 'JWT_SECRET must be at least 32 characters long'),
 
   JWT_EXPIRES_IN: z.string().default('1h'),
+
+  QUESTION_TOKEN_SECRET: z
+    .string()
+    .min(32, 'QUESTION_TOKEN_SECRET must be at least 32 characters long'),
 });
 
 type Env = z.infer<typeof envSchema>;

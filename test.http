@@ -1,0 +1,7 @@
+POST http://localhost:3000/api/v1/questions/validate
+Content-Type: application/json
+
+{
+  "questionId": "eyJzZWVkIjo2NzYwNjU3NzMsImRpZmZpY3VsdHkiOiJFQVNZIiwidGVtcGxhdGVJZCI6ImRpdmlzaW9uIiwiaXNzdWVkQXQiOjE3ODQ0NTQ0NTU0NzJ9.228ed1dddba1b1ccd690d0833e3e4420f10dd667743b337aaf658df746f392f8",
+  "answer": 6
+}
